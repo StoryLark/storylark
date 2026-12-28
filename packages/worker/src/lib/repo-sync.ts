@@ -514,6 +514,10 @@ export async function runRepoSync(
       const existing = manifest ? findBook(manifest, bookId) : undefined;
       if (!existing) continue;
       if (originOf(existing) === 'sync' && sameRepo(syncSourceOf(existing))) continue; // ordinary update
+      // A run cut short after its chapter writes leaves a `sync` book that names
+      // no source yet (ownership is stamped last). No one else owns it, so this
+      // run finishes the job instead of locking itself out of its own book.
+      if (originOf(existing) === 'sync' && !syncSourceOf(existing)) continue;
       const involved = new Map<string, Candidate>();
       for (const c of chapterGroups.get(bookId) ?? []) involved.set(c.file, c);
       const declared = declaredBooks.get(bookId);
@@ -558,7 +562,7 @@ export async function runRepoSync(
           chapters: group.map((c) => ({
             file: c.file,
             markdown: c.markdown,
-            ...(c.record.type === 'story' ? { chapterId: 'full' } : {}),
+            ...(c.record.type === 'story' ? { chapterId: c.record.chapter ?? 'full' } : {}),
           })),
           existingChapters: (existing?.chapters ?? []).map((ch) => ({
             chapter: ch.id,
