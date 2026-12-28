@@ -1,5 +1,15 @@
 # storylark-worker
 
+## 1.0.2
+
+### Patch Changes
+
+- [#40](https://github.com/StoryLark/storylark/pull/40) [`7ae6d16`](https://github.com/StoryLark/storylark/commit/7ae6d16a445ba7a3aa26474fcbbc492549a0e945) Thanks [@kristopherjturner](https://github.com/kristopherjturner)! - Repo sync: a run killed part way is now finished by the next scheduled tick once its claim goes stale, a chapter whose source was saved but never published is written again, and standalone stories are listed in their declared order. Add a minute-step cron (such as `*/5 * * * *`) to recover within minutes; that tick runs only the sync.
+
+- [#38](https://github.com/StoryLark/storylark/pull/38) [`8394031`](https://github.com/StoryLark/storylark/commit/8394031d1a56ab7db8b27cc00aea2730279aa841) Thanks [@kristopherjturner](https://github.com/kristopherjturner)! - Repository sync: a standalone story whose chapter id is not `full` (such as `story`) no longer fails with `order_tie` against its own stored order, and one that names its chapter id is no longer silently skipped.
+
+  A book that an interrupted sync left without a recorded source is now finished by the next run, where before it was refused as `book_owned_elsewhere` and blocked the whole sync.
+
 ## 0.19.6
 
 ### Patch Changes
