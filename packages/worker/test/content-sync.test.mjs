@@ -971,3 +971,66 @@ test('a book left without its source by an interrupted sync is finished by the n
   assert.equal(healed.syncSource.url, CONNECTION.url);
   assert.equal(healed.title, 'Cut Short');
 });
+
+test('a run killed part way is finished on the next tick, though the interval is not up', async (t) => {
+  const box = await syncDeployment();
+  t.after(() => box.close());
+  const session = await adminSession(box.dep);
+  await connect(session);
+  const { scheduledContentSync } = await import('../src/lib/repo-sync.ts');
+  await scheduledContentSync(box.dep.env);
+  const synced = box.hits();
+
+  // A claim still being held a minute in is a live run: leave it alone.
+  box.dep.db.prepare('UPDATE content_sync SET running_since = ? WHERE id = 1').run(Date.now() - 60 * 1000);
+  await scheduledContentSync(box.dep.env);
+  assert.equal(box.hits(), synced);
+
+  box.dep.db.prepare('UPDATE content_sync SET running_since = ? WHERE id = 1').run(Date.now() - 11 * 60 * 1000);
+  await scheduledContentSync(box.dep.env);
+  assert.ok(box.hits() > synced, 'the abandoned run is picked up');
+  assert.equal(box.dep.db.prepare('SELECT running_since FROM content_sync WHERE id = 1').get().running_since, null);
+});
+
+test('a chapter whose source was saved but never published is written again', async (t) => {
+  const box = await syncDeployment();
+  t.after(() => box.close());
+  const session = await adminSession(box.dep);
+  const file = (body) => ({ 'content/half.md': withBlock({ type: 'story', title: 'Half' }, body) });
+  await box.stage(file(PROSE));
+  await session('PUT', '/api/admin/content-source', { mode: 'repo', repo: CONNECTION });
+  await session('POST', '/api/admin/content-source/sync', {});
+  const before = await box.dep.manifest();
+
+  await box.stage(file(`${PROSE} A new ending.`));
+  await session('POST', '/api/admin/content-source/sync', {});
+  // What the killed run leaves: the new source stored, the old manifest still live.
+  await writeFile(join(box.dep.dir, 'manifest.json'), JSON.stringify(before));
+
+  const again = await session('POST', '/api/admin/content-source/sync', {});
+  assert.equal(again.json.report.chaptersWritten, 1);
+  assert.notEqual((await box.dep.manifest()).books[0].chapters[0].contentHash, before.books[0].chapters[0].contentHash);
+});
+
+test('standalone stories are listed in their declared order, however late they arrive', async (t) => {
+  const box = await syncDeployment();
+  t.after(() => box.close());
+  const session = await adminSession(box.dep);
+  const story = (order) => withBlock({ type: 'story', title: `Story ${order}`, order });
+  await box.stage({ 'content/a.md': story(101), 'content/c.md': story(103) });
+  await session('PUT', '/api/admin/content-source', { mode: 'repo', repo: CONNECTION });
+  await session('POST', '/api/admin/content-source/sync', {});
+
+  await box.stage({ 'content/a.md': story(101), 'content/b.md': story(102), 'content/c.md': story(103) });
+  await session('POST', '/api/admin/content-source/sync', {});
+  assert.deepEqual((await box.dep.manifest()).books.map((b) => b.id), ['a', 'b', 'c']);
+
+  // A shelf already out of order is put right even when no story changed.
+  const manifest = await box.dep.manifest();
+  manifest.books.reverse();
+  await writeFile(join(box.dep.dir, 'manifest.json'), JSON.stringify(manifest));
+  await session('POST', '/api/admin/content-source/sync', {});
+  const healed = await box.dep.manifest();
+  assert.deepEqual(healed.books.map((b) => b.id), ['a', 'b', 'c']);
+  assert.ok(healed.libraryVersion > manifest.libraryVersion, 'readers are told to re-fetch');
+});

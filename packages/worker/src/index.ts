@@ -757,7 +757,7 @@ export default {
   // schedule stays `0 13 * * *` and the sync job self-gates on its configured
   // interval. A deployment with no repo connection pays one database read and
   // does nothing.
-  async scheduled(_event: ScheduledEvent, env: unknown, ctx: ExecutionContext) {
+  async scheduled(event: ScheduledEvent, env: unknown, ctx: ExecutionContext) {
     // The same in-place binding fetch() performs: Cloudflare hands the raw D1
     // binding and the raw R2 bucket; the sync job needs the seams.
     const raw = env as Env & { DB: D1Database };
@@ -765,6 +765,12 @@ export default {
       (raw as unknown as { DB: unknown }).DB = d1Database(raw.DB);
     }
     if (raw.CONTENT && !raw.CONTENT_STORE) raw.CONTENT_STORE = r2ContentStore(raw.CONTENT);
-    ctx.waitUntil(Promise.allSettled([checkForUpdateAndNotify(raw), scheduledContentSync(raw)]));
+    // A deployment may add a minute-step cron (e.g. `*/5 * * * *`) so that an
+    // interrupted content sync is finished promptly. That tick runs only the
+    // sync: the update check stays on the daily schedule.
+    const recoveryTick = event.cron?.startsWith('*/') === true;
+    ctx.waitUntil(
+      Promise.allSettled([...(recoveryTick ? [] : [checkForUpdateAndNotify(raw)]), scheduledContentSync(raw)])
+    );
   },
 };

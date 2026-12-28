@@ -64,7 +64,7 @@ import {
 } from 'storylark-contracts/content';
 import { CONTENT_API_LIMITS } from './content-api';
 import { providerOf, type SyncProviderFiles } from './sync-providers';
-import { claimSyncRun, readSyncState, releaseSyncRun, resolveSyncToken, type RepoConnection } from './sync-state';
+import { claimSyncRun, readSyncState, releaseSyncRun, resolveSyncToken, type RepoConnection, SYNC_CLAIM_STALE_MS } from './sync-state';
 
 export type SyncTrigger = 'manual' | 'webhook' | 'schedule' | 'dry-run' | 'connect';
 
@@ -623,10 +623,10 @@ export async function runRepoSync(
         const markdown = await ingestImages(store, env, c, bookId, files, repo.path, report);
         const existingChapter = beforeBook ? (beforeBook.chapters ?? []).find((ch) => ch.id === chapterId) : undefined;
         if (existingChapter) {
-          const exactSource = (await getText(store, key.source(bookId, chapterId))) === markdown;
-          const sameRenderedContent =
-            exactSource ? true : (await candidateHash(env, store, c, existingChapter)) === existingChapter.contentHash;
-          if (sameRenderedContent) {
+          // Judge against the hash the manifest publishes, never the stored
+          // source: saveChapter writes the source before the manifest, so a run
+          // killed between the two leaves a matching source and stale content.
+          if ((await candidateHash(env, store, { ...c, markdown }, existingChapter)) === existingChapter.contentHash) {
             report.chaptersUnchanged++;
             continue;
           }
@@ -715,6 +715,8 @@ export async function runRepoSync(
         }
       }
 
+      if (orderStandaloneStories(after.books ?? [], declaredBooks)) metadataChanged = true;
+
       if (metadataChanged) {
         // Chapter writes already advanced the version through saveChapter.
         // Metadata-only/adoption runs need one version bump for the whole set.
@@ -761,6 +763,28 @@ export async function runRepoSync(
   }
 }
 
+/**
+ * The manifest's book array is the library's reading order. A new story is
+ * appended to it, so put the standalone stories that declare an order back in
+ * sequence. They trade places only among themselves; every other book stays
+ * where it is. Returns whether anything moved.
+ */
+function orderStandaloneStories(books: BookEntry[], declaredBooks: Map<string, Candidate>): boolean {
+  const orderOf = (book: BookEntry): number | undefined => {
+    const record = declaredBooks.get(book.id)?.record;
+    return record?.type === 'story' ? record.declaredOrder : undefined;
+  };
+  const slots = books.map((_, i) => i).filter((i) => orderOf(books[i]) !== undefined);
+  const sorted = slots.map((i) => books[i]).sort((a, b) => orderOf(a)! - orderOf(b)!);
+  let moved = false;
+  slots.forEach((slot, n) => {
+    if (books[slot] === sorted[n]) return;
+    books[slot] = sorted[n];
+    moved = true;
+  });
+  return moved;
+}
+
 /** Record the report (real runs only) and hand it back. */
 async function finish(env: Env, report: SyncReport, dryRun: boolean): Promise<SyncOutcome> {
   report.finishedAt = new Date().toISOString();
@@ -781,7 +805,10 @@ export async function scheduledContentSync(env: Env): Promise<void> {
   const intervalMs = Math.max(1, state.config.repo.intervalHours || 24) * 3600 * 1000;
   // A five-minute grace keeps a daily interval from slipping a full day when
   // the cron fires seconds earlier than yesterday.
-  if (state.lastSyncAt && Date.now() - state.lastSyncAt < intervalMs - 5 * 60 * 1000) return;
+  // A claim nobody released means a run was killed part way (a webhook run has
+  // only seconds after its response). Finish it now rather than when next due.
+  const interrupted = state.runningSince !== null && Date.now() - state.runningSince > SYNC_CLAIM_STALE_MS;
+  if (!interrupted && state.lastSyncAt && Date.now() - state.lastSyncAt < intervalMs - 5 * 60 * 1000) return;
   await runRepoSync(env, { trigger: 'schedule', actor: 'schedule' }).catch((err) =>
     console.error(`storylark: scheduled content sync failed: ${(err as Error).message}`)
   );
