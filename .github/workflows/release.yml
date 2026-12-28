@@ -4,9 +4,12 @@ name: Release
 # PR that accumulates pending changesets; merging THAT PR versions the
 # storylark-* packages, publishes them to npm, and cuts GitHub Releases.
 #
-# Requires the NPM_TOKEN repo secret (an npm automation token with publish
-# rights for the storylark-* packages). Until that secret exists the publish step
-# fails harmlessly and the version PR still works.
+# Publishing uses npm trusted publishing (OIDC): there is no npm token. Each
+# published package names this repository and this workflow file (release.yml)
+# as its trusted publisher in its settings on npmjs.com, with "npm publish"
+# allowed. That needs `id-token: write`, a GitHub-hosted runner and npm 11.5.1
+# or later. A new package must be published once by hand before it can be
+# configured: https://docs.npmjs.com/trusted-publishers
 #
 # ── The prebuilt engine artifact (AB#7418 — plan §0d Phase 5) ────────────────
 # When a release actually publishes, two more files are attached to the GitHub
@@ -46,7 +49,7 @@ jobs:
       - uses: actions/checkout@v6
       - uses: actions/setup-node@v6
         with:
-          node-version: 22
+          node-version: 24
           cache: npm
           registry-url: https://registry.npmjs.org
       - run: npm ci
@@ -90,9 +93,6 @@ jobs:
           commit: 'chore(release): version packages'
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
-          # setup-node's registry-url writes an .npmrc that reads this on publish.
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
 
       # Only on a real publish — on a plain merge to main the changesets step
       # just refreshes the version PR and there is no release to attach to.
