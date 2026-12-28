@@ -921,3 +921,53 @@ test('the scheduled job syncs when due and skips when not — the cron itself ne
   await scheduledContentSync(box.dep.env);
   assert.ok(box.hits() > after, 'due again once the interval has passed');
 });
+
+test('a standalone story that declares an order can be re-synced, changed or unchanged, under either chapter id', async (t) => {
+  const box = await syncDeployment();
+  t.after(() => box.close());
+  const session = await adminSession(box.dep);
+
+  // `already-live` is a story published by an older pipeline under chapter id `story`.
+  const story = (order, body = PROSE) => withBlock({ type: 'story', title: 'Ordered', order }, body);
+  const files = (body) => ({ 'content/ordered.md': story(105, body), 'content/already-live.md': withBlock({ type: 'story', title: 'Old', chapter: 'story', order: 106 }, body) });
+
+  await box.stage(files(PROSE));
+  const connected = await session('PUT', '/api/admin/content-source', { mode: 'repo', repo: CONNECTION });
+  assert.equal(connected.status, 200, JSON.stringify(connected.json));
+  const first = await session('POST', '/api/admin/content-source/sync', {});
+  assert.equal(first.json.report.ok, true, JSON.stringify(first.json.report.errors));
+  assert.equal(first.json.report.chaptersWritten, 2, 'a story naming its own chapter id is not silently dropped');
+
+  // From here on the manifest holds the order the file declares. Meeting its own
+  // stored order again is not a tie.
+  await box.stage({ ...files(PROSE), 'content/already-live.md': withBlock({ type: 'story', title: 'Old', order: 106 }) });
+  const unchanged = await session('POST', '/api/admin/content-source/sync', {});
+  assert.deepEqual(unchanged.json.report.errors, []);
+  assert.equal(unchanged.json.report.chaptersUnchanged, 2);
+
+  await box.stage(files(`${PROSE} Now with one more sentence.`));
+  const changed = await session('POST', '/api/admin/content-source/sync', {});
+  assert.deepEqual(changed.json.report.errors, []);
+  assert.equal(changed.json.report.chaptersWritten, 2);
+});
+
+test('a book left without its source by an interrupted sync is finished by the next run, not refused', async (t) => {
+  const box = await syncDeployment();
+  t.after(() => box.close());
+  const session = await adminSession(box.dep);
+  await box.stage({ 'content/cut-short.md': withBlock({ type: 'story', title: 'Cut Short', order: 124 }) });
+  await session('PUT', '/api/admin/content-source', { mode: 'repo', repo: CONNECTION });
+  await session('POST', '/api/admin/content-source/sync', {});
+
+  // What a run killed between the chapter write and the ownership stamp leaves.
+  const manifest = await box.dep.manifest();
+  delete manifest.books[0].syncSource;
+  manifest.books[0].title = 'cut-short';
+  await writeFile(join(box.dep.dir, 'manifest.json'), JSON.stringify(manifest));
+
+  const again = await session('POST', '/api/admin/content-source/sync', {});
+  assert.deepEqual(again.json.report.errors, []);
+  const healed = (await box.dep.manifest()).books[0];
+  assert.equal(healed.syncSource.url, CONNECTION.url);
+  assert.equal(healed.title, 'Cut Short');
+});
